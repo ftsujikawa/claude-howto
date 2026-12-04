@@ -1,6 +1,6 @@
 <!-- i18n-source: 06-hooks/README.md -->
-<!-- i18n-source-sha: 8e2b745 -->
-<!-- i18n-date: 2026-04-27 -->
+<!-- i18n-source-sha: 7af3b2f -->
+<!-- i18n-date: 2026-12-05 -->
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../../resources/logos/claude-howto-logo-dark.svg">
@@ -61,12 +61,13 @@
 | `hooks` | フック定義の配列 | `[{ "type": "command", ... }]` |
 | `type` | フックタイプ：`"command"`（bash）、`"prompt"`（LLM）、`"http"`（webhook）、`"mcp_tool"`（MCP ツール呼び出し、v2.1.118 以降）、`"agent"`（サブエージェント） | `"command"` |
 | `command` | 実行するシェルコマンド | `"$CLAUDE_PROJECT_DIR/.claude/hooks/format.sh"` |
-| `timeout` | オプションのタイムアウト（秒）。デフォルトは command/http/mcp_tool が 600、prompt が 30、agent が 60。 | `30` |
+| `timeout` | オプションのタイムアウト（秒）。デフォルトは command/http/mcp_tool が 600、prompt が 30、agent が 60。prompt フックと agent フックでは、1 未満の値は 1 秒として扱われる（v2.1.312 以降）。 | `30` |
 | `once` | `true` の場合、最初に成功した実行の後でフックが削除される（失敗・ブロック・タイムアウトした実行では残る）。スキルのフロントマターのみ有効で、settings やエージェントのフロントマターでは無視される | `true` |
 | `async` | `true` の場合、ブロックせずにバックグラウンドで実行 | `true` |
 | `asyncRewake` | `true` の場合、バックグラウンドで実行し、終了コード 2 で Claude を起こす。`async` を含意する。 | `true` |
-| `shell` | `"bash"` または `"powershell"` を受け付ける。デフォルトは `"bash"`、Git Bash が未インストールの Windows では `"powershell"`。 | `"bash"` |
+| `shell` | `"bash"` または `"powershell"` を受け付ける。デフォルトは `"bash"`、Git Bash が未インストールの Windows では `"powershell"`。PowerShell フックの終了コード 2 がブロックとして機能するのは v2.1.309 以降のみ。PowerShell のガードフックに依存する前にアップグレードすること。 | `"bash"` |
 | `statusMessage` | フック実行中に表示されるカスタムスピナーメッセージ | `"フォーマット中…"` |
+| `onFailure` | command フックまたは HTTP フックが失敗したとき（起動できない、タイムアウト、想定外の終了コードで終了）にアクションをどう扱うか：`"continue"`（デフォルト）または `"block"`（v2.1.295 以降）。Agent SDK のフックコールバックではマッチャーに設定する：TypeScript の `onFailure: "block"`（Agent SDK v0.3.317 以降）または Python の `on_failure="block"`（v0.2.177 以降）により、コールバック失敗時にアクションを実行させずブロックできる。 | `"block"` |
 
 > **注意**: 一部のイベントはデフォルトのタイムアウトを引き下げる。`UserPromptSubmit` は command / http / mcp_tool のデフォルトを 30 秒に、`MessageDisplay` は 10 秒に下げる。`SessionEnd` フックは 1.5 秒の予算を共有し、設定でより長い `timeout` を指定した場合は Claude Code が最大 60 秒まで予算を引き上げる。`claude -p` と Agent SDK のセッションでは、フックの実行が長引く間、Claude Code が 30 秒ごとに進捗ハートビートを送る（v2.1.323）。そのため Claude Desktop などのホストは、このバージョンを取り込めばターンをハングとみなして終了しなくなる。
 
@@ -76,8 +77,11 @@
 |---------|------|-----|
 | 完全一致文字列 | 特定のツールにマッチ | `"Write"` |
 | 正規表現 | 複数のツールにマッチ | `"Edit\|Write"` |
+| カンマ区切り | 列挙されたいずれかのツールにマッチ（v2.1.191 以降） | `"Write,Edit"` |
 | ワイルドカード | すべてのツールにマッチ | `"*"` または `""` |
 | MCP ツール | サーバーとツールのパターン | `"mcp__memory__.*"` |
+
+> **マッチャーは完全一致で判定される（v2.1.195 以降）。** ハイフンを含む識別子（例：ハイフンを含む MCP ツール名）が誤って別のツールに部分一致することはなくなった。`"Write,Edit"` のようなカンマ区切りのマッチャーはリスト内のいずれのツールでも発火する（以前のビルドでは無言で発火しなかった）。
 
 **InstructionsLoaded のマッチャー値：**
 
@@ -86,6 +90,49 @@
 | `session_start` | セッション開始時に読み込まれる指示 |
 | `nested_traversal` | ネストされたディレクトリ走査中に読み込まれる指示 |
 | `path_glob_match` | パス glob パターンマッチで読み込まれる指示 |
+
+### `if` 条件による絞り込み（ツール引数のパス）
+
+`matcher` フィールドは**ツール名**でフックを選択する（`"Write"`、`"Edit|Write"`、`"*"`）。ツールの**引数**でさらに細かく絞り込むには（例：編集対象が `src/` 配下のときだけフックを実行する、あるいは機密ファイルの読み取りをガードする）、個々のフックハンドラに `if` 条件を追加する。これはツール名マッチャーとは別個に機能する：`matcher` が*どのツールか*を決め、`if` が*どの呼び出しか*を決める。
+
+`if` は[権限ルールの構文](https://code.claude.com/docs/en/permissions)（`ToolName(pattern)`）を使い、ツール名**と**その引数をまとめて評価する。`Read`/`Edit`/`Write` ではパスパターンは gitignore のセマンティクスに従い、権限ルールと同じアンカーを使う：`.env` のような素の名前は任意の階層にマッチし、`src/**` はカレントディレクトリからの相対パス、`/src/**` はプロジェクトルートからの相対パス、`~/...` はホームディレクトリ、`//...` は絶対ファイルシステムパスを表す。
+
+`if` フィールドは `matcher` ではなく、**フックハンドラレベル**（`hooks` 配列内で `type` や `command` と並列）に配置する：
+
+```json
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Edit|Write",
+        "hooks": [
+          {
+            "type": "command",
+            "if": "Edit(src/**)",
+            "command": "./hooks/lint-src.sh"
+          }
+        ]
+      },
+      {
+        "matcher": "Read",
+        "hooks": [
+          {
+            "type": "command",
+            "if": "Read(.env)",
+            "command": "./hooks/block-secret-read.sh"
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+有効な `if` パターンの例：`Edit(src/**)`（`src/` 配下の編集）、`Read(~/.ssh/**)`（任意の SSH 鍵の読み取り）、`Read(.env)`（カレントディレクトリ配下の任意の `.env`）、`Bash(git push *)`（`git push` サブコマンドのみ）。
+
+> **v2.1.214 の更新**: フックの `if` 条件における単一セグメントの `dir/**` パターン（例：`Edit(src/**)`）は、ツリー内の任意の階層ではなく `<cwd>/dir` のみにマッチするようになった。以前は `src/**` が `foo/src/**` にもマッチしていた。任意の階層にマッチさせたい場合は `**/dir/**` を使うこと。**重要**：この絞り込みはフックの `if:` 条件と allow ルールの自動承認にのみ適用され、deny/ask の権限ルールは引き続き任意の階層の `dir/**` にマッチする。
+
+> **v2.1.314 の更新**: `Monitor(tail *)` のような `if` パターンは、`Bash(tail *)` が Bash のコマンドにマッチするのと同様に、Monitor ツールが起動するシェルコマンドにマッチする。マッチャーが `Bash` のフックも Monitor のシェルコマンドに対して実行される（ブロックや確認プロンプト表示は可能だが、承認や書き換えはできない）。
 
 ## フックタイプ
 
@@ -102,6 +149,23 @@ Claude Code は 5 種類のフックタイプをサポートする。
   "timeout": 60
 }
 ```
+
+#### Exec 形式（`args`）
+
+> v2.1.139 で追加。
+
+シェル形式の `"command": "..."` の代わりに、command フックは `args` 配列を指定して `execve()` でバイナリを直接起動できる。シェルによる解釈が行われないため、パスプレースホルダのクォートが不要になり、シェルインジェクションのバグも防げる。
+
+```json
+{
+  "type": "command",
+  "command": "python3",
+  "args": ["${CLAUDE_PROJECT_DIR}/.claude/hooks/validate.py", "--strict"],
+  "timeout": 60
+}
+```
+
+`command` は常に必須：`args` を指定した場合、`command` が起動する実行ファイル（`PATH` から解決）、`args` がその引数配列になる。パイプ、リダイレクト、`&&` 連結、シェル展開が必要なときは `args` を省略（シェル形式）し、単一のバイナリを引数付きで呼ぶときは `args` を使う。
 
 ### HTTP フック
 
@@ -167,7 +231,7 @@ LLM はプロンプトを評価し、構造化された判定を返す（詳細�
 - `"tool"` -- そのサーバー上で呼び出すツール名
 - `"input"` -- ツールに渡す任意の引数。文字列値ではフックの JSON 入力から `${path}` 置換が使える（例：`"${tool_input.file_path}"`）
 
-ツールの引数は `input`（`${path}` 置換付き）から作られ、フック入力がそのまま渡されるわけではない。MCP サーバーの設定方法は [MCP サーバーセットアップ](../05-mcp/README.md) を参照。
+ツールの引数は `input`（`${path}` 置換付き）から作られ、フック入力がそのまま渡されるわけではない。MCP サーバーの設定方法は [MCP サーバーセットアップ](../05-mcp/README.md) を参照。Claude Code がツールの応答を読み取れない場合（例：stdio または HTTP サーバーからの 16 MiB を超える応答）、`PreToolUse` の `mcp_tool` フックは判定を返せずツール呼び出しは拒否される（v2.1.321。以前のバージョンではフックをスキップしていた）。
 
 ### Agent フック
 
@@ -203,7 +267,7 @@ Claude Code は **33 種類のフックイベント** をサポートする。
 | **UserPromptSubmit** | ユーザーがプロンプトを送信 | （なし） | 可 | プロンプト検証 |
 | **UserPromptExpansion** | ユーザーが入力したスラッシュコマンドまたは MCP プロンプトがプロンプトに展開される | コマンド名 | 可 | 展開後のプロンプトを変換/検査 |
 | **MessageDisplay** | アシスタントのメッセージ本文が表示される際 | （なし） | 不可 | 表示テキストの変換・非表示化（v2.1.152） |
-| **PreToolUse** | ツール実行前 | ツール名 | 可（allow/deny/ask） | 入力の検証・修正 |
+| **PreToolUse** | ツール実行前 | ツール名 | 可（allow/deny/ask/defer） | 入力の検証・修正 |
 | **PermissionRequest** | 権限ダイアログ表示 | ツール名 | 可 | 自動承認/拒否 |
 | **PermissionDenied** | auto モードがツール呼び出しを拒否 | ツール名 | 不可 | ロギング、解析、ポリシー強制 |
 | **PostToolUse** | ツール成功後 | ツール名 | 不可 | コンテキスト追加、フィードバック |
@@ -230,6 +294,8 @@ Claude Code は **33 種類のフックイベント** をサポートする。
 | **Elicitation** | MCP サーバーがユーザー入力を要求 | MCP サーバー名 | 可 | 入力検証 |
 | **ElicitationResult** | ユーザーが elicitation に応答 | MCP サーバー名 | 可 | 応答処理 |
 | **SessionEnd** | セッション終了 | 終了理由（`clear`/`resume`/`logout`/`prompt_input_exit`/`other`） | 不可 | クリーンアップ、最終ロギング |
+
+`PreModelSwitch` と `PostModelSwitch` は v2.1.251 以降が必要。どちらも `from_model` と `to_model` を受け取り、マッチャーは `to_model` から導出される正式名（例：`claude-opus-5`、`.*opus.*`）に対して評価される。`command`、`http`、`mcp_tool` のデフォルトタイムアウトは 30 秒に引き下げられる。
 
 > **`TaskCreated` と `TaskCompleted` は todo ツールが有効なときのみ発火する（v2.1.233）。** これらのイベントは todo／タスク追跡ツール（`TaskCreate`/`Get`/`Update`/`List`、`TodoWrite`）から発火するが、それらは **Claude 3.x モデル、Opus 4〜4.7、Sonnet 4〜4.6、Haiku 4.5 でのみデフォルトで利用できる**。それ以外のモデルではフックの設定自体は有効なまま、単に発火しない — 出力もエラーも出ない。`CLAUDE_CODE_ENABLE_TODO_TOOLS=1` を設定すると復活する。
 
@@ -264,15 +330,15 @@ Claude がツールパラメータを生成した後、処理開始前に動作�
 - `permissionDecision`: `"allow"`、`"deny"`、`"ask"`、`"defer"`
   - `"allow"` は権限プロンプトをスキップする（ユーザー操作が必須のツール、および組織が `ask` に設定したコネクタツールを除く）
   - `"deny"` はツール呼び出しを阻止する
-  - `"ask"` はユーザーに確認を求める
-  - `"defer"` はターンを終了して後でツールを再開できるようにする。`-p` を使った非対話モードでのみ機能する（対話セッションでは警告をログに記録して無視する）。結果には `stop_reason: "tool_deferred"` が含まれる。この値では `permissionDecisionReason`、`updatedInput`、`additionalContext` はいずれも無視される
+  - `"ask"` はユーザーに確認を求める。プロンプトにはフックの出所であるプラグインまたはスキル名が表示される（v2.1.301）。auto モードでは分類器ではなくプロンプトに回されるが、Claude Code 自身のチェックがフラグを立てた呼び出し（保護されたパス、サンドボックス外の再試行）は分類器が引き続き拒否できる。また `SubagentHandback` 呼び出しはプロンプトなしで実行されるため、止めるには `"deny"` を返すこと
+  - `"defer"` はターンを終了して後でツールを再開できるようにする。`-p` を使った非対話モードで、かつターン内で Claude がツール呼び出しを 1 回だけ行う場合にのみ機能する（対話セッションでは警告をログに記録して無視する）。結果には `stop_reason: "tool_deferred"` が含まれる。この値では `permissionDecisionReason`、`updatedInput`、`additionalContext` はいずれも無視される。適用できない `defer` が別のフックの `ask` を打ち消すことはなくなった（v2.1.321）。再開時に延期された呼び出しのツールが見つからない場合（`stop_reason: "tool_deferred_unavailable"`）、呼び出しは保留のままとなり実行は終了コード 1 で終了する（v2.1.319）。破棄するにはプロンプトと `CLAUDE_CODE_DROP_UNAVAILABLE_DEFERRED_TOOL=1` を指定して再開する。
   - フックが何を返しても deny／ask のルールは引き続き評価される。複数の `PreToolUse` フックの判定が食い違う場合、優先順位は `deny` > `defer` > `ask` > `allow` となる
 - `permissionDecisionReason`: 判定の理由。`"ask"` では（Claude ではなく）ユーザーに表示され、`"deny"` では Claude に表示される。`"allow"` と `"defer"` ではデバッグログにのみ記録される
-- `updatedInput`: 置き換え用のツール入力（入力オブジェクト全体を置き換える）。v2.1.300 以降は Claude 自身の入力と同様に検証され、未知のキーは破棄され、ツールが拒否する入力では呼び出しが拒否される。
+- `updatedInput`: 置き換え用のツール入力（入力オブジェクト全体を置き換える）。v2.1.300 以降は Claude 自身の入力と同様に検証され、未知のキーは破棄され、ツールが拒否する入力では呼び出しが拒否される。同じ呼び出しに対して複数の `PreToolUse` フックが `updatedInput` を返した場合、Claude Code は書き換えをマージせず、どれを使ってツールが実行されるかも保証しないため、特定のツールの入力を書き換えるフックは 1 つだけにとどめること。
 
 ### PostToolUse
 
-ツール完了直後に動作する。検証、ロギング、Claude へのコンテキスト返却に使う。
+ツール完了直後に動作する。v2.1.319 以降、ツール実行中に `Ctrl+Enter` で送信したメッセージによってターンが終了し、その後ツールが完了した場合でも、`PostToolUse` フックはその結果に対して 10 秒の猶予付きで引き続き実行される（長時間の処理には `async: true` を使用すること）。`Esc` を押すとキャンセルされる。検証、ロギング、Claude へのコンテキスト返却に使う。
 
 **設定：**
 ```json
@@ -302,6 +368,31 @@ Claude がツールパラメータを生成した後、処理開始前に動作�
 | フィールド | 型 | 説明 |
 |-----------|----|------|
 | `duration_ms` | number | ツール実行時間（ミリ秒）。権限プロンプトおよび PreToolUse フック実行時間は除外。`PostToolUse` と `PostToolUseFailure` の両フックで利用可能。 |
+
+#### 回復可能なブロック（`continueOnBlock`、v2.1.139）
+
+`PostToolUse` で `"decision": "block"` を返す command フックは、ツール結果の隣に `reason` を追加する（Claude には元の出力も引き続き見える）。`continueOnBlock` は **prompt** フック用のフィールド（command フックや agent フックにはない）である：デフォルトでは、`PostToolUse` で `ok: false` を返した prompt フックはターンを終了し、`reason` を警告行として表示する。prompt フックに `"continueOnBlock": true` を設定すると、代わりに `reason` を Claude にフィードバックしてターンを続行するため、モデルがフィードバックを読んで再試行や調整を行える。
+
+```json
+{
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "Write|Edit",
+        "hooks": [
+          {
+            "type": "prompt",
+            "prompt": "Check this edit against our write policy (for example, read-only paths). Hook input: $ARGUMENTS",
+            "continueOnBlock": true
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+フックの `reason` に対して Claude が対処できる場合（例：「このファイルは読み取り専用です。別の場所に書き込んでください」）に使用し、ブロック時にターンを完全に停止させたい場合はオフのままにする。
 
 ### UserPromptSubmit
 
@@ -355,6 +446,19 @@ Claude が応答を終えたとき（Stop）、サブエージェントが完了
 }
 ```
 
+> **連続ブロックの安全上限（v2.1.143）**：同じターンで `Stop` フックが **8 回連続**で `"decision": "block"`（または `continue: false`）を返すと、Claude Code は次のブロックを上書きしてターンを終了する。環境変数 `CLAUDE_CODE_STOP_HOOK_BLOCK_CAP=<整数>` で上限を変更できる（`0` を設定すると上限を無効化）。これにより、バグのある Stop フックがターンを無限ループさせるのを防ぐ。
+
+**戻り値フィールド（v2.1.163）：** `Stop` または `SubagentStop` フックは `hookSpecificOutput.additionalContext` を返して、**エラーラベルを表示せずに** Claude へフィードバックを渡し、ターンを続行できる。以前は Stop フックからモデルに働きかけるのが扱いにくかったが、従来のフィードバック手段（`"decision": "block"` など）のエラーラベル挙動を避けつつ、きれいにコンテキストを注入できるようになった。
+
+```json
+{
+  "hookSpecificOutput": {
+    "hookEventName": "Stop",
+    "additionalContext": "Reminder: run the test suite before declaring done."
+  }
+}
+```
+
 ### SubagentStart
 
 サブエージェントが実行を開始したときに動作する。マッチャー入力はエージェントタイプ名であり、特定のサブエージェントタイプを対象にできる。
@@ -396,12 +500,26 @@ fi
 exit 0
 ```
 
+**セッションスコープの出力（v2.1.152）：** `SessionStart` フックは JSON を返してスキルの再スキャンやセッションタイトルの設定を行える：
+
+```json
+{
+  "reloadSkills": true,
+  "hookSpecificOutput": {
+    "sessionTitle": "Payments migration"
+  }
+}
+```
+
+トップレベルの `reloadSkills: true` は同じセッション内でスキルの再スキャンをトリガーする（`/reload-skills` コマンドと同じ動作）ため、フックがインストールしたばかりのスキルを即座に利用できる。`hookSpecificOutput.sessionTitle` は起動時および再開時にセッションの表示タイトルを設定する。
+
 ### SessionEnd
 
 セッション終了時に、クリーンアップや最終ロギングを実行する。終了をブロックすることはできない。
 
 **Reason フィールドの値：**
 - `clear` - ユーザーがセッションをクリア
+- `resume` - 対話的な `/resume` によるセッション切り替え
 - `logout` - ユーザーがログアウト
 - `prompt_input_exit` - ユーザーがプロンプト入力で終了
 - `other` - その他の理由
@@ -430,7 +548,100 @@ exit 0
 - `permission_prompt` - 権限要求の通知
 - `idle_prompt` - アイドル状態の通知
 - `auth_success` - 認証成功
-- `elicitation_dialog` - ユーザーへ表示されるダイアログ
+- `elicitation_dialog` - MCP サーバーが elicitation フォームを開いた
+- `elicitation_url_dialog` - MCP サーバーがブラウザ URL を開くよう要求
+- `elicitation_complete` - URL モードの elicitation が完了を報告
+- `elicitation_response` - elicitation の応答をサーバーに返送
+- `agent_needs_input` - バックグラウンドエージェントが入力を必要としている（v2.1.198）
+- `agent_completed` - バックグラウンドエージェントが完了した（v2.1.198）
+- `quota_auto_resume_fired` / `quota_auto_resume_stale` / `quota_auto_resume_disabled` - 利用上限の自動再開の結果（v2.1.234）
+- `plugin_notification` - mod が `$.ui.notify` で通知を発行（mod が指定しない限りフックの `title` は mod 名になる）
+
+### PreModelSwitch
+
+要求されたモデル切り替えを Claude Code が適用する**前**に実行される（例：`/model` を実行したときや、コンポーネントが別のモデルを要求したとき）。v2.1.251 以降が必要。
+
+**マッチャー：** `to_model` から導出される切り替え先モデルの正式名。完全なモデル名（`claude-opus-5`）や正規表現によるモデルファミリー（`.*opus.*`）でマッチできる。
+
+**入力フィールド：** 共通フィールドに加え、`from_model`（切り替え前に使用中のモデル）と `to_model`（要求されたモデル）を受け取る。
+
+**ブロック可否：** 可。終了コード `2` で切り替えをブロックし、stderr をエラーとして表示してセッションは現在のモデルを維持する。たとえばコストに敏感なプロジェクトで最も高価なモデルへの切り替えを防ぐ用途に使える。
+
+**タイムアウト：** このイベントでは `command`、`http`、`mcp_tool` のデフォルトタイムアウトが 30 秒に引き下げられる。
+
+**設定：**
+```json
+{
+  "hooks": {
+    "PreModelSwitch": [
+      {
+        "matcher": ".*opus.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/gate-model-switch.sh"
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+```bash
+#!/bin/bash
+# gate-model-switch.sh - このプロジェクトでの Opus への切り替えを拒否する
+input=$(cat)
+to_model=$(echo "$input" | jq -r '.to_model')
+
+if [[ "$to_model" == *opus* ]]; then
+  echo "This project is budgeted for Sonnet; staying on the current model." >&2
+  exit 2
+fi
+
+exit 0
+```
+
+### PostModelSwitch
+
+セッションのモデルが変更された**後**に実行される。ユーザーが要求した切り替えだけでなく、セッション再開時に以前選択したモデルを復元する場合など、Claude Code 自身が行う変更でも発火する。v2.1.251 以降が必要。
+
+**マッチャー：** `PreModelSwitch` と同じ — `to_model` から導出される正式名。
+
+**入力フィールド：** 共通フィールドに加えて `from_model` と `to_model`。
+
+**ブロック可否：** 不可。切り替えはすでに完了しているため、フックは観測と追随処理のみ行える。
+
+**タイムアウト：** このイベントでは `command`、`http`、`mcp_tool` のデフォルトタイムアウトが 30 秒に引き下げられる。
+
+**設定：**
+```json
+{
+  "hooks": {
+    "PostModelSwitch": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/log-model-switch.sh"
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+```bash
+#!/bin/bash
+# log-model-switch.sh - すべてのモデル変更をセッションログに追記する
+input=$(cat)
+from=$(echo "$input" | jq -r '.from_model')
+to=$(echo "$input" | jq -r '.to_model')
+
+echo "$(date -Iseconds) $from -> $to" >> ~/.claude/model-switches.log
+exit 0
+```
 
 ## コンポーネントスコープのフック
 
@@ -452,7 +663,7 @@ hooks:
 ---
 ```
 
-**サポートされるイベント：** すべてのフックイベント。サブエージェントのフックはそのサブエージェントがアクティブな間だけ実行される（`Stop` → `SubagentStop`）。スキルのフックはスキル呼び出し時に登録され、セッション終了まで有効のまま残る。
+**サポートされるイベント：** すべてのフックイベント。サブエージェントのフックはそのサブエージェントがアクティブな間だけ実行される（`Stop` → `SubagentStop`）。スキルのフックはスキル呼び出し時に登録され、セッション終了まで有効のまま残る。v2.1.304 以降、1 つのソース（プロジェクト、個人スキルフォルダ、または 1 つのプラグイン）のスキルが 1 セッションあたりに登録できるフックは最大 1,024 個、マッチャー文字数は合計 16,384 文字までに制限される。上限を超えたスキルはそのフックを一切登録しない（`claude --debug` ログで `registers none of its hooks` を検索すると確認できる）。
 
 これにより、フックを使用するコンポーネント内に直接定義でき、関連コードを近くにまとめられる。
 
@@ -472,6 +683,8 @@ hooks:
   # 上記の Stop フックは、このサブエージェント用の SubagentStop に自動変換される
 ---
 ```
+
+**ワークスペースの信頼が必要（v2.1.218）：** **プロジェクト**のサブエージェントにあるフロントマターフックは、そのエージェントファイルが置かれたフォルダに対するワークスペース信頼が承認されるまで実行されなくなった。v2.1.218 より前は未信頼のフォルダからも実行され得た。免除されるスコープについては[サブエージェントのドキュメント](https://code.claude.com/docs/en/sub-agents#hooks-in-subagent-frontmatter)を参照。
 
 ## PermissionRequest イベント
 
@@ -512,7 +725,8 @@ hooks:
   "tool_use_id": "toolu_01ABC123...",
   "agent_id": "agent-abc123",
   "agent_type": "security-reviewer",
-  "worktree": "/path/to/worktree"
+  "worktree": "/path/to/worktree",
+  "effort": { "level": "medium" }
 }
 ```
 
@@ -523,10 +737,12 @@ hooks:
 | `session_id` | セッションの一意識別子 |
 | `transcript_path` | 会話トランスクリプトファイルへのパス |
 | `cwd` | カレント作業ディレクトリ |
+| `prompt_id` | 処理中のプロンプトの UUID。OpenTelemetry の `prompt.id` 属性と対応する（v2.1.196） |
 | `hook_event_name` | フックを発火させたイベント名 |
 | `agent_id` | このフックを実行しているエージェントの識別子 |
 | `agent_type` | エージェント名（例：`"Explore"`、`"security-reviewer"`）。セッションが `--agent` を使う場合か、フックがサブエージェント内で発火した場合にのみ存在する |
 | `worktree` | エージェントが git ワークツリーで動作している場合のパス |
+| `effort.level` | （v2.1.133 以降）フック実行時の effort レベル設定（スキル・サブエージェント・`ultrathink` のレベルを含む）：`low`、`medium`、`high`、`xhigh`、`max`。変更したばかりのレベルが開始前にここに表示されることがある |
 
 ### 終了コード
 
@@ -555,6 +771,46 @@ hooks:
 }
 ```
 
+> **適用範囲（v2.1.121 以降）：** `hookSpecificOutput.updatedToolOutput` は MCP ツールだけでなく**すべての**ツールで有効になった。`Bash`、`Edit`、`Read` などの `PostToolUse` フックで、Claude が見る前にツール出力を書き換えられるため、機密情報のマスク、差分の正規化、冗長なコマンド出力のフィルタリングに役立つ。値はツールの出力形式に一致させる必要がある（`Bash` は `stdout`、`stderr`、`interrupted`、`isImage` を持つオブジェクトを返す）。組み込みツールで形式が一致しない値は無視され、元の出力が使われる。例（`Bash` の出力から ANSI カラーコードを除去する）：
+>
+> ```json
+> {
+>   "hookSpecificOutput": {
+>     "hookEventName": "PostToolUse",
+>     "updatedToolOutput": {
+>       "stdout": "<output with ANSI escapes removed>",
+>       "stderr": "",
+>       "interrupted": false,
+>       "isImage": false
+>     }
+>   }
+> }
+> ```
+
+> **`retry`（PermissionDenied）：** JSON の `hookSpecificOutput.retry: true` を使うと、拒否されたツール呼び出しを再試行してよいことをモデルに伝えられる。
+
+> **非推奨の `PreToolUse` 判定形式：** `PreToolUse` では、トップレベルの `decision` と `reason` フィールドは**非推奨**であり、代わりに `hookSpecificOutput.permissionDecision`（`allow` / `deny` / `ask` / `defer`）と `permissionDecisionReason` を使用する。判定間の優先順位は `deny` > `defer` > `ask` > `allow` である。また `suppressOutput` は受け付けられるが**効果はない**。
+
+> **出力の上限：** フックの `additionalContext`、`systemMessage`、`initialUserMessage` の各文字列、およびプレーンな stdout は、それぞれ 10,000 文字が上限である。これを超える出力はセッションディレクトリ内のファイルに保存され、ファイルパスと先頭 2,000 文字のプレビューに置き換えられる（Claude にそのファイルを読むよう促すことはない）。v2.1.314 以降、これは `PreCompact` フックにも適用される（非常に大きな出力により圧縮が失敗・反復するのを防ぐため）。
+
+#### `terminalSequence`（v2.1.141）
+
+フックは JSON 出力に `terminalSequence` を設定することで、生の OSC（Operating System Command）エスケープシーケンスを出力できる。フックが返るとホストがそのシーケンスを制御端末に書き出すため、自前の TTY を持たずにデスクトップ通知、ウィンドウタイトル更新、端末ベルなどを実行できる。
+
+| フィールド | 型 | 説明 |
+|-----------|----|------|
+| `terminalSequence` | string | 生のエスケープシーケンス（通常は OSC 9 / OSC 0 / OSC 777）。ホスト端末にそのまま書き出される。 |
+
+例 — 長時間タスクの完了時に OSC 9 デスクトップ通知を発火する。ESC と BEL は JSON エスケープ（`\u001b`、`\u0007`）で記述するか、`printf` と `jq` で値を組み立てること（JSON 文字列内の生の制御バイトはパースに失敗する）：
+
+```json
+{
+  "terminalSequence": "\u001b]9;Task complete\u0007"
+}
+```
+
+`Stop` フックに設定すれば、Claude がターンを終えたときに通知が飛ぶ。シーケンスの対応状況は端末に依存し、iTerm2、Windows Terminal、WezTerm は OSC 9 をサポートし、Kitty は OSC 99 を使用する。
+
 ## 環境変数
 
 | 変数 | 利用可能なフック | 説明 |
@@ -565,6 +821,9 @@ hooks:
 | `${CLAUDE_PLUGIN_ROOT}` | プラグインフック | プラグインディレクトリへのパス |
 | `${CLAUDE_PLUGIN_DATA}` | プラグインフック | プラグインデータディレクトリへのパス |
 | `CLAUDE_CODE_SESSIONEND_HOOKS_TIMEOUT_MS` | SessionEnd フック | SessionEnd フック向けのミリ秒単位タイムアウト設定（デフォルトを上書き） |
+| `CLAUDE_CODE_SESSION_ID` | Bash ツールのサブプロセス（v2.1.132 以降） | セッション UUID。フック入力 JSON の `session_id` フィールドと一致する。Bash ログとフックテレメトリの紐付けに利用可能。 |
+| `CLAUDE_EFFORT` | Bash ツールのサブプロセスおよびフックコマンド（v2.1.133 以降） | サブプロセス開始時の effort レベル設定（`low`/`medium`/`high`/`xhigh`/`max`）。フック入力 JSON の `effort.level` と一致する。 |
+| `CLAUDE_CODE_STOP_HOOK_BLOCK_CAP` | プロセス全体（v2.1.143 以降） | Claude Code が次のブロックを上書きしてターンを終了するまでの Stop フック連続ブロック上限（デフォルト `8`）。`0` で上限を無効化。 |
 
 ## Prompt ベースのフック
 
@@ -810,7 +1069,7 @@ import sys
 import tempfile
 
 # 設定
-CONTEXT_LIMIT = 1000000  # Opus 5、Sonnet 5、Opus 4.8、Sonnet 4.6 は 1M、Haiku 4.5 は 200000（モデルに合わせて調整）
+CONTEXT_LIMIT = 1000000  # Opus/Sonnet/Haiku 5.5、Opus 5、Sonnet 5、Opus 4.8、Sonnet 4.6 は 1M、Haiku 4.5 は 200000（モデルに合わせて調整）
 USE_TIKTOKEN = False    # tiktoken がインストール済みなら True にして精度向上
 
 
@@ -1016,8 +1275,8 @@ python3 09-advanced-features/setup-auto-mode-permissions.py
 
 ```bash
 #!/usr/bin/env bash
-# SessionEnd hook: records the modules worked on, then appends a session record
-# to ~/.claude-howto-progress.json for persistent learning progress tracking.
+# SessionEnd フック：学習したモジュールを記録し、永続的な学習進捗の追跡のため
+# ~/.claude-howto-progress.json にセッション記録を追記する。
 
 PROGRESS_FILE="$HOME/.claude-howto-progress.json"
 
@@ -1033,7 +1292,7 @@ fi
 DATE=$(date +"%Y-%m-%d")
 TIME=$(date +"%H:%M")
 
-# Modules worked on, e.g. launch with: CLAUDE_HOWTO_MODULES=06,07 claude
+# 学習したモジュール（例：CLAUDE_HOWTO_MODULES=06,07 claude で起動）
 # 01=Slash  02=Memory  03=Skills  04=Subagents  05=MCP
 # 06=Hooks  07=Plugins 08=Checkpoints 09=Advanced 10=CLI
 INPUT="${CLAUDE_HOWTO_MODULES:-}"
@@ -1058,7 +1317,7 @@ MODULES_JSON=$(echo "$INPUT" | tr ',' '\n' | tr -d ' ' | while read -r m; do
   esac
 done | paste -sd ',' -)
 
-# Optional notes, e.g. CLAUDE_HOWTO_NOTES="tried the pre-commit example"
+# 任意のメモ（例：CLAUDE_HOWTO_NOTES="tried the pre-commit example"）
 NOTES="${CLAUDE_HOWTO_NOTES:-}"
 
 # NOTES を別の引数として渡し、Python に JSON エスケープを処理させる。
@@ -1219,9 +1478,11 @@ MCP ツールは `mcp__<server>__<tool>` パターンに従う。
 ### セキュリティ上の注意点
 
 - **ワークスペースの信頼が必要：** `statusLine` および `fileSuggestion` のフック出力コマンドは、有効化前にワークスペースの信頼を受け入れる必要がある。
+- **ステータスラインの端末サイズ（v2.1.153）：** ステータスラインのコマンドスクリプトは `COLUMNS` および `LINES` 環境変数を受け取るようになったため、端末の幅・高さに応じて出力を調整できる（例：`[ "$COLUMNS" -lt 80 ] && short_output`）。
 - **HTTP フックと環境変数：** HTTP フックはヘッダー値で環境変数の補間を使うために明示的な `allowedEnvVars` リストを必要とする。これにより、機密の環境変数がリモートエンドポイントへ意図せず漏洩することを防ぐ。
 - **管理対象設定の階層：** `disableAllHooks` 設定は管理対象設定の階層を尊重するようになった。つまり、組織レベルの設定でフック無効化を強制でき、個別ユーザーが上書きできない。
 - **PowerShell 自動承認（v2.1.119）：** PowerShell ツールコマンドは権限モードで Bash と同様に自動承認可能になった。Windows ユーザーが PowerShell バックエンドのシェルツールで Claude Code を実行する際の同等性が確保された。
+- **Bash の単独環境変数代入による自動承認の廃止（v2.1.145）：** v2.1.145 より前は、`FOO=bar somecommand` のような形式の Bash コマンド（許可リストにないコマンドの先頭に単独の変数代入を付けたもの）が、`FOO=bar` 単体しか許可リストになくても自動承認されることがあった。v2.1.145 でこの抜け道は塞がれ、こうしたコマンドは権限プロンプトを表示するようになった。暗黙の許可に依存していたスクリプトではプロンプトが出るようになるため、変数代入だけでなくコマンド全体をカバーする `Bash(...)` 権限ルールで明示的に再許可すること。
 
 ### ベストプラクティス
 
@@ -1390,22 +1651,42 @@ chmod +x ~/.claude/hooks/*.sh
 
 ---
 
-**最終更新：** 2026 年 11 月 1 日
-**Claude Code バージョン：** 2.1.316
+**最終更新：** 2026 年 11 月 13 日
+**Claude Code バージョン：** 2.1.323
 **情報源：**
 - https://code.claude.com/docs/en/hooks
-- https://code.claude.com/docs/en/plugins/manifest-reference#quoting-and-path-separators
+- https://github.com/anthropics/claude-code/blob/main/CHANGELOG.md
+- https://code.claude.com/docs/en/sub-agents
 - https://code.claude.com/docs/en/permissions
 - https://code.claude.com/docs/en/tools-reference#task-tool-availability
-- https://code.claude.com/docs/en/changelog
-- https://github.com/anthropics/claude-code/releases/tag/v2.1.118
-- https://github.com/anthropics/claude-code/releases/tag/v2.1.119
+- https://code.claude.com/docs/en/plugins/manifest-reference#quoting-and-path-separators
+- https://github.com/anthropics/claude-code/releases/tag/v2.1.295
 - https://code.claude.com/docs/en/hooks#pretooluse
 - https://code.claude.com/docs/en/hooks#pretooluse-decision-control
 - https://code.claude.com/docs/en/hooks#hook-lifecycle
 - https://code.claude.com/docs/en/hooks#userpromptsubmit-input
 - https://code.claude.com/docs/en/changelog#2-1-299
 - https://code.claude.com/docs/en/changelog#2-1-300
+- https://code.claude.com/docs/en/changelog#2-1-301
+- https://code.claude.com/docs/en/changelog#2-1-302
 - https://code.claude.com/docs/en/hooks#defer-a-tool-call-for-later
+- https://code.claude.com/docs/en/hooks-guide#limitations
+- https://code.claude.com/docs/en/hooks#notification
+- https://code.claude.com/docs/en/changelog#2-1-304
+- https://code.claude.com/docs/en/hooks#limits-on-skill-hooks
+- https://code.claude.com/docs/en/changelog#2-1-309
+- https://code.claude.com/docs/en/hooks#failed-hooks-on-windows-without-git-bash
 - https://code.claude.com/docs/en/changelog#2-1-312
+- https://code.claude.com/docs/en/changelog#2-1-314
+- https://code.claude.com/docs/en/hooks#pretooluse-ask-decisions-in-auto-mode
+- https://code.claude.com/docs/en/hooks#common-input-fields
+- https://code.claude.com/docs/en/hooks#json-output
+- https://code.claude.com/docs/en/env-vars#variables
+- https://code.claude.com/docs/en/model-config#extended-context
+- https://code.claude.com/docs/en/agent-sdk/hooks#block-the-action-when-a-callback-fails
+- https://code.claude.com/docs/en/hooks#mcp-tool-hook-fields
+- https://code.claude.com/docs/en/changelog#2-1-321
+- https://code.claude.com/docs/en/changelog#2-1-319
+- https://code.claude.com/docs/en/hooks#posttooluse-after-an-interrupt
+- https://code.claude.com/docs/en/changelog#2-1-323
 **対応モデル：** Claude Fable 5.2、Claude Fable 5.1、Claude Fable 5、Claude Opus 5.5、Claude Opus 5、Claude Sonnet 5.5、Claude Sonnet 5、Claude Sonnet 4.6、Claude Opus 4.8、Claude Haiku 5.5、Claude Haiku 4.5
